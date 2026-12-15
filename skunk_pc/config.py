@@ -25,6 +25,7 @@ class Settings:
     dev_auth_bypass: bool
     max_upload_mb: int
     job_retention_hours: int
+    stale_job_minutes: int
     admin_socket: Path
 
     @classmethod
@@ -43,6 +44,7 @@ class Settings:
             dev_auth_bypass=_as_bool(os.getenv("SKUNK_DEV_AUTH_BYPASS")),
             max_upload_mb=int(os.getenv("SKUNK_MAX_UPLOAD_MB", "30")),
             job_retention_hours=int(os.getenv("SKUNK_JOB_RETENTION_HOURS", "720")),
+            stale_job_minutes=int(os.getenv("SKUNK_STALE_JOB_MINUTES", "30")),
             admin_socket=Path(
                 os.getenv("SKUNK_ADMIN_SOCKET", "/run/skunk-pc/admin.sock")
             ),

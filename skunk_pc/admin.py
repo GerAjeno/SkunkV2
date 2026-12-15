@@ -5,12 +5,13 @@ import os
 import signal
 import socket
 import re
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import unquote
 
 from .cups import (
     CupsError,
+    _cups_datetime,
     discover_usb_printers,
     require_success,
     run_command,
@@ -223,7 +224,40 @@ def _configure(
     require_success(run_command(["cupsenable", name]), "CUPS no pudo habilitar la cola")
 
 
+def _expire_stale_jobs(max_minutes: int, *, now: datetime | None = None) -> list[str]:
+    """Cancela los trabajos sin completar que superan el tiempo máximo.
+
+    Un trabajo atascado esperando una impresora ausente hace que CUPS reintente
+    el backend USB cada pocos segundos, y cada intento desconecta un instante
+    las demás impresoras USB. Por eso ningún trabajo debe quedar en cola
+    indefinidamente.
+    """
+    limit = (now or datetime.now(UTC)) - timedelta(minutes=max_minutes)
+    result = run_command(["env", "LC_ALL=C", "lpstat", "-W", "not-completed", "-o"])
+    if result.returncode != 0:
+        return []
+    expired: list[str] = []
+    for line in result.stdout.splitlines():
+        parts = line.split(maxsplit=3)
+        if len(parts) < 4 or not re.fullmatch(r"[A-Za-z0-9_-]+-\d+", parts[0]):
+            continue
+        created = datetime.fromisoformat(_cups_datetime(parts[3]))
+        if created >= limit:
+            continue
+        cancelled = run_command(["cancel", parts[0]])
+        if cancelled.returncode == 0:
+            expired.append(parts[0])
+    return expired
+
+
 def dispatch(action: str, arguments: list[str]) -> str:
+    if action == "expire-jobs":
+        if len(arguments) != 1 or not arguments[0].isdigit():
+            raise CupsError("Parámetros administrativos inválidos")
+        minutes = int(arguments[0])
+        if not 1 <= minutes <= 1440:
+            raise CupsError("El tiempo máximo debe estar entre 1 y 1440 minutos")
+        return json.dumps(_expire_stale_jobs(minutes))
     if action == "reboot":
         if arguments:
             raise CupsError("El reinicio no acepta parámetros")

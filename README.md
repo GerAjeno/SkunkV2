@@ -322,7 +322,14 @@ primero `--check` y después la activación.
 La aplicación conserva durante 30 días los trabajos enviados desde la web y
 los trabajos nativos recibidos por CUPS. El worker sincroniza CUPS cada 10
 segundos y elimina cada hora solamente los registros terminales que superan la
-retención; nunca elimina trabajos en cola o en procesamiento.
+retención; nunca elimina registros de trabajos en cola o en procesamiento.
+
+Un trabajo que lleva más de 30 minutos sin completarse en CUPS (por ejemplo,
+porque su impresora está apagada o desconectada) se cancela automáticamente. El
+worker lo comprueba cada minuto. Esto evita que un trabajo atascado haga que
+CUPS reintente el backend USB cada pocos segundos y desconecte brevemente las
+demás impresoras USB. El límite puede cambiarse con
+`SKUNK_STALE_JOB_MINUTES` (0 lo desactiva).
 
 El panel muestra 30, 50 o 100 trabajos por página y permite filtrar por fecha,
 impresora, IP/origen y resultado. La retención puede personalizarse mediante

@@ -257,3 +257,55 @@ def test_native_job_pages_reads_retained_pdf_metadata(monkeypatch, tmp_path) -> 
     )
 
     assert admin._native_job_pages(tmp_path) == {"26": 3}
+
+
+def test_expire_stale_jobs_cancels_only_jobs_older_than_limit(monkeypatch) -> None:
+    from datetime import UTC, datetime
+    from skunk_pc import cups
+
+    calls: list[list[str]] = []
+
+    def fake_run_command(arguments, **kwargs):
+        calls.append(arguments)
+        if "lpstat" in arguments:
+            return CommandResult(
+                0,
+                (
+                    "Estacion-1-2387         unknown          23552   Fri Dec  4 13:00:19 2026\n"
+                    "Planchetta-3001         bodega            1024   Tue Dec 15 12:10:00 2026\n"
+                    "Planchetta-3002         bodega            1024   Tue Dec 15 12:50:00 2026\n"
+                ),
+                "",
+            )
+        return CommandResult(0, "", "")
+
+    monkeypatch.setattr(admin, "run_command", fake_run_command)
+    monkeypatch.setattr(
+        admin,
+        "_cups_datetime",
+        lambda value: cups._cups_datetime(value, local_timezone=UTC),
+    )
+
+    expired = admin._expire_stale_jobs(
+        30, now=datetime(2026, 12, 15, 13, 0, tzinfo=UTC)
+    )
+
+    assert expired == ["Estacion-1-2387", "Planchetta-3001"]
+    assert ["cancel", "Estacion-1-2387"] in calls
+    assert ["cancel", "Planchetta-3002"] not in calls
+
+
+def test_expire_jobs_rejects_invalid_minutes() -> None:
+    import pytest
+
+    for arguments in ([], ["0"], ["abc"], ["99999"], ["30", "1"]):
+        with pytest.raises(admin.CupsError):
+            admin.dispatch("expire-jobs", arguments)
+
+
+def test_expire_jobs_is_an_allowed_admin_action() -> None:
+    import pytest
+    from skunk_pc import cups
+
+    with pytest.raises(cups.CupsError, match="servicio administrativo"):
+        cups.run_admin_helper("expire-jobs", "30")

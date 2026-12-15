@@ -73,3 +73,25 @@ def test_worker_cleans_recovered_jobs_before_claiming_new_ones(monkeypatch) -> N
 
     assert count == 1
     assert removed == ["job-interrupted"]
+
+
+def test_expire_stale_cups_jobs_asks_admin_helper(monkeypatch) -> None:
+    calls: list[tuple] = []
+    monkeypatch.setattr(worker, "settings", SimpleNamespace(stale_job_minutes=30))
+    monkeypatch.setattr(
+        worker,
+        "run_admin_helper",
+        lambda *args: calls.append(args) or '["Estacion-1-2387"]',
+    )
+
+    assert worker.expire_stale_cups_jobs() == ["Estacion-1-2387"]
+    assert calls == [("expire-jobs", "30")]
+
+
+def test_expire_stale_cups_jobs_can_be_disabled(monkeypatch) -> None:
+    monkeypatch.setattr(worker, "settings", SimpleNamespace(stale_job_minutes=0))
+    monkeypatch.setattr(
+        worker, "run_admin_helper", lambda *a: (_ for _ in ()).throw(AssertionError)
+    )
+
+    assert worker.expire_stale_cups_jobs() == []

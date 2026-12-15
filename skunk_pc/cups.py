@@ -881,6 +881,7 @@ def run_admin_helper(action: str, *arguments: str) -> str:
         "purge",
         "configure",
         "enable",
+        "expire-jobs",
         "reboot",
     }
     if action not in allowed_actions:

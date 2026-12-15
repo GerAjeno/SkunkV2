@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import signal
 import time
@@ -7,7 +8,7 @@ from pathlib import Path
 
 from .config import settings
 from .converter import ConversionError, convert_document
-from .cups import CupsError, get_printer, submit_file
+from .cups import CupsError, get_printer, run_admin_helper, submit_file
 from .database import init_database
 from .jobs import (
     claim_next_job,
@@ -110,6 +111,21 @@ def recover_jobs_after_restart() -> int:
     return len(recovered)
 
 
+def expire_stale_cups_jobs() -> list[str]:
+    """Pide al servicio administrativo cancelar trabajos atascados en CUPS."""
+    minutes = settings.stale_job_minutes
+    if minutes <= 0:
+        return []
+    expired = json.loads(run_admin_helper("expire-jobs", str(minutes)))
+    for job_id in expired:
+        log.warning(
+            "Trabajo CUPS %s cancelado: llevaba más de %s minutos sin completarse",
+            job_id,
+            minutes,
+        )
+    return expired
+
+
 def main() -> None:
     settings.prepare_directories()
     init_database()
@@ -119,6 +135,7 @@ def main() -> None:
     log.info("Worker iniciado")
     next_history_sync = 0.0
     next_cleanup = 0.0
+    next_expire = 0.0
     while running:
         now = time.monotonic()
         if now >= next_history_sync:
@@ -133,6 +150,12 @@ def main() -> None:
             except Exception:
                 log.exception("No se pudo limpiar el historial antiguo")
             next_cleanup = now + 3600
+        if now >= next_expire:
+            try:
+                expire_stale_cups_jobs()
+            except Exception:
+                log.exception("No se pudieron cancelar los trabajos atascados")
+            next_expire = now + 60
         job = claim_next_job()
         if job is None:
             time.sleep(1.5)
