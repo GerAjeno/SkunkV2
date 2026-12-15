@@ -882,6 +882,7 @@ def run_admin_helper(action: str, *arguments: str) -> str:
         "configure",
         "enable",
         "expire-jobs",
+        "sync-sharing",
         "reboot",
     }
     if action not in allowed_actions:

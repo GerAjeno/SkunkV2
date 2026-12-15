@@ -331,6 +331,16 @@ CUPS reintente el backend USB cada pocos segundos y desconecte brevemente las
 demás impresoras USB. El límite puede cambiarse con
 `SKUNK_STALE_JOB_MINUTES` (0 lo desactiva).
 
+## Impresoras visibles desde teléfonos y computadores
+
+El worker comprueba cada 20 segundos qué impresoras USB están realmente
+conectadas (leyendo `/sys/bus/usb`, sin sondear los dispositivos). Las colas con
+impresora conectada se comparten por red y las demás se ocultan después de unos
+60 segundos sin detectarse. Así AirPrint y Mopria solo muestran impresoras
+disponibles y nadie envía trabajos a una cola sin impresora. Al conectar una
+impresora nueva, aparece sola en pocos segundos; no hace falta ningún comando.
+Las colas de red no se modifican.
+
 El panel muestra 30, 50 o 100 trabajos por página y permite filtrar por fecha,
 impresora, IP/origen y resultado. La retención puede personalizarse mediante
 `SKUNK_JOB_RETENTION_HOURS`.

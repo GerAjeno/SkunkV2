@@ -309,3 +309,94 @@ def test_expire_jobs_is_an_allowed_admin_action() -> None:
 
     with pytest.raises(cups.CupsError, match="servicio administrativo"):
         cups.run_admin_helper("expire-jobs", "30")
+
+
+def _fake_usb(root, entries) -> None:
+    for name, serial in entries.items():
+        device = root / name
+        (device / f"{name}:1.0").mkdir(parents=True)
+        (device / f"{name}:1.0" / "bInterfaceClass").write_text("07\n")
+        if serial is not None:
+            (device / "serial").write_text(serial + "\n")
+    hub = root / "usb1"
+    hub.mkdir()
+    (hub / "serial").write_text("0000:00:14.0\n")
+
+
+def test_connected_usb_printers_reads_sysfs(tmp_path) -> None:
+    _fake_usb(tmp_path, {"1-4": "54J170200124", "1-5": None, "1-6": "0.0"})
+
+    serials, without_serial = admin._connected_usb_printers(tmp_path)
+
+    assert serials == {"54J170200124"}
+    assert without_serial == 2
+
+
+def _sharing_environment(monkeypatch, tmp_path, shared: dict[str, bool]):
+    calls: list[list[str]] = []
+    _fake_usb(tmp_path, {"1-4": "54J170200124"})
+    monkeypatch.setattr(admin, "_MISSING_READINGS", {})
+    monkeypatch.setattr(
+        admin,
+        "_configured_devices",
+        lambda: {
+            "Planchetta": "usb://Zebra%20Technologies/ZTC%20GC420t%20(EPL)?serial=54J170200124",
+            "Estacion-1": "usb://Zebra/TLP2844?serial=41J114402245",
+            "RedGlobal": "usb://Zebra/TLP2844?serial=0.0",
+            "Oficina": "ipp://192.168.1.50/ipp/print",
+        },
+    )
+
+    def fake_run_command(arguments, **kwargs):
+        if arguments[0] == "lpoptions":
+            value = "true" if shared[arguments[2]] else "false"
+            return CommandResult(0, f"printer-is-shared={value}", "")
+        calls.append(arguments)
+        return CommandResult(0, "", "")
+
+    monkeypatch.setattr(admin, "run_command", fake_run_command)
+    return calls
+
+
+def test_sync_sharing_hides_disconnected_queues_only_after_repeated_misses(
+    monkeypatch, tmp_path
+) -> None:
+    calls = _sharing_environment(
+        monkeypatch,
+        tmp_path,
+        {"Planchetta": True, "Estacion-1": True, "RedGlobal": True},
+    )
+
+    assert admin._sync_sharing(tmp_path) == []
+    assert admin._sync_sharing(tmp_path) == []
+    assert calls == []
+
+    changes = admin._sync_sharing(tmp_path)
+
+    assert sorted(changes) == ["Estacion-1:oculta", "RedGlobal:oculta"]
+    assert ["lpadmin", "-p", "Estacion-1", "-o", "printer-is-shared=false"] in calls
+    assert ["lpadmin", "-p", "RedGlobal", "-o", "printer-is-shared=false"] in calls
+    assert not any("Planchetta" in call or "Oficina" in call for call in calls)
+
+
+def test_sync_sharing_shares_connected_queue_immediately(monkeypatch, tmp_path) -> None:
+    calls = _sharing_environment(
+        monkeypatch,
+        tmp_path,
+        {"Planchetta": False, "Estacion-1": False, "RedGlobal": False},
+    )
+
+    assert admin._sync_sharing(tmp_path) == ["Planchetta:compartida"]
+    assert calls == [
+        ["lpadmin", "-p", "Planchetta", "-o", "printer-is-shared=true"]
+    ]
+
+
+def test_sync_sharing_is_an_allowed_admin_action() -> None:
+    import pytest
+    from skunk_pc import cups
+
+    with pytest.raises(cups.CupsError, match="servicio administrativo"):
+        cups.run_admin_helper("sync-sharing")
+    with pytest.raises(admin.CupsError):
+        admin.dispatch("sync-sharing", ["x"])

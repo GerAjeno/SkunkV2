@@ -53,8 +53,9 @@ validate_queue() {
     options="$(lpoptions -p "$queue")"
     choices="$(lpoptions -p "$queue" -l)"
     if [[ "$options" != *"printer-is-shared=true"* ]]; then
-        echo "$queue no está marcada como compartida." >&2
-        return 1
+        # Skunk PC oculta automáticamente las colas sin impresora conectada.
+        echo "$queue no está compartida (impresora desconectada); se omite." >&2
+        return 0
     fi
     if ! grep -Eq '^PageSize/.*: .*\*w288h432([[:space:]]|$)' <<<"$choices"; then
         echo "$queue no tiene 4×6 (w288h432) como tamaño seleccionado." >&2

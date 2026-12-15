@@ -126,6 +126,14 @@ def expire_stale_cups_jobs() -> list[str]:
     return expired
 
 
+def sync_printer_sharing() -> list[str]:
+    """Publica solo las impresoras conectadas para los dispositivos de la red."""
+    changes = json.loads(run_admin_helper("sync-sharing"))
+    for change in changes:
+        log.info("Compartido de impresora actualizado: %s", change)
+    return changes
+
+
 def main() -> None:
     settings.prepare_directories()
     init_database()
@@ -136,6 +144,7 @@ def main() -> None:
     next_history_sync = 0.0
     next_cleanup = 0.0
     next_expire = 0.0
+    next_sharing = 0.0
     while running:
         now = time.monotonic()
         if now >= next_history_sync:
@@ -156,6 +165,12 @@ def main() -> None:
             except Exception:
                 log.exception("No se pudieron cancelar los trabajos atascados")
             next_expire = now + 60
+        if now >= next_sharing:
+            try:
+                sync_printer_sharing()
+            except Exception:
+                log.exception("No se pudo sincronizar el compartido de impresoras")
+            next_sharing = now + 20
         job = claim_next_job()
         if job is None:
             time.sleep(1.5)

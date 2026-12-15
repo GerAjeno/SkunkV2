@@ -7,11 +7,13 @@ import socket
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote, urlparse
 
 from .cups import (
     CupsError,
+    _configured_devices,
     _cups_datetime,
+    _parse_options,
     discover_usb_printers,
     require_success,
     run_command,
@@ -26,6 +28,11 @@ running = True
 ACCESS_LOG = Path("/var/log/cups/access_log")
 SPOOL_DIR = Path("/var/spool/cups")
 _PAGE_CACHE: dict[str, tuple[int, int, int]] = {}
+USB_SYSFS = Path("/sys/bus/usb/devices")
+# Lecturas consecutivas "desconectada" antes de ocultar una cola. Evita ocultar
+# una impresora por un parpadeo breve del USB.
+UNSHARE_AFTER_MISSES = 3
+_MISSING_READINGS: dict[str, int] = {}
 PRINT_JOB_RE = re.compile(
     r'^(?P<host>\S+)\s+.*?\[(?P<time>[^\]]+)\]\s+'
     r'"POST\s+/printers/(?P<printer>[^?\s]+).*?"\s+\d+\s+'
@@ -224,6 +231,85 @@ def _configure(
     require_success(run_command(["cupsenable", name]), "CUPS no pudo habilitar la cola")
 
 
+def _connected_usb_printers(root: Path = USB_SYSFS) -> tuple[set[str], int]:
+    """Lee sysfs: números de serie de las impresoras USB y cuántas no tienen serie.
+
+    No sondea los dispositivos (a diferencia de `lpinfo -v`), por lo que puede
+    ejecutarse a menudo sin desconectar momentáneamente ninguna impresora.
+    """
+    serials: set[str] = set()
+    without_serial = 0
+    try:
+        devices = sorted(root.iterdir())
+    except OSError:
+        return serials, without_serial
+    for device in devices:
+        if not re.fullmatch(r"\d+-[\d.]+", device.name):
+            continue
+        try:
+            is_printer = any(
+                interface.read_text().strip() == "07"
+                for interface in device.glob(f"{device.name}:*/bInterfaceClass")
+            )
+        except OSError:
+            continue
+        if not is_printer:
+            continue
+        try:
+            serial = (device / "serial").read_text().strip()
+        except OSError:
+            serial = ""
+        if serial and serial != "0.0":
+            serials.add(serial)
+        else:
+            without_serial += 1
+    return serials, without_serial
+
+
+def _sync_sharing(root: Path = USB_SYSFS) -> list[str]:
+    """Comparte las colas USB con impresora conectada y oculta las ausentes.
+
+    Así los teléfonos (AirPrint/Mopria) solo ven impresoras que existen, y un
+    trabajo nunca se envía a una impresora desconectada. Solo gestiona colas
+    USB; las de red no se tocan.
+    """
+    serials, without_serial = _connected_usb_printers(root)
+    changes: list[str] = []
+    for name, uri in _configured_devices().items():
+        if not uri.startswith("usb://"):
+            continue
+        try:
+            validate_printer_name(name)
+        except CupsError:
+            continue
+        serial = parse_qs(urlparse(uri).query).get("serial", [""])[0]
+        if serial and serial != "0.0":
+            connected = serial in serials
+        else:
+            connected = without_serial > 0
+        options = run_command(["lpoptions", "-p", name])
+        if options.returncode != 0:
+            continue
+        shared = _parse_options(options.stdout).get("printer-is-shared") == "true"
+        if connected:
+            _MISSING_READINGS.pop(name, None)
+            wanted = True
+        else:
+            misses = _MISSING_READINGS.get(name, 0) + 1
+            _MISSING_READINGS[name] = misses
+            if misses < UNSHARE_AFTER_MISSES:
+                continue
+            wanted = False
+        if shared == wanted:
+            continue
+        result = run_command(
+            ["lpadmin", "-p", name, "-o", f"printer-is-shared={str(wanted).lower()}"]
+        )
+        if result.returncode == 0:
+            changes.append(f"{name}:{'compartida' if wanted else 'oculta'}")
+    return changes
+
+
 def _expire_stale_jobs(max_minutes: int, *, now: datetime | None = None) -> list[str]:
     """Cancela los trabajos sin completar que superan el tiempo máximo.
 
@@ -251,6 +337,10 @@ def _expire_stale_jobs(max_minutes: int, *, now: datetime | None = None) -> list
 
 
 def dispatch(action: str, arguments: list[str]) -> str:
+    if action == "sync-sharing":
+        if arguments:
+            raise CupsError("La sincronización no acepta parámetros")
+        return json.dumps(_sync_sharing())
     if action == "expire-jobs":
         if len(arguments) != 1 or not arguments[0].isdigit():
             raise CupsError("Parámetros administrativos inválidos")

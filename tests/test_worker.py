@@ -95,3 +95,15 @@ def test_expire_stale_cups_jobs_can_be_disabled(monkeypatch) -> None:
     )
 
     assert worker.expire_stale_cups_jobs() == []
+
+
+def test_sync_printer_sharing_asks_admin_helper(monkeypatch) -> None:
+    calls: list[tuple] = []
+    monkeypatch.setattr(
+        worker,
+        "run_admin_helper",
+        lambda *args: calls.append(args) or '["Estacion-2:compartida"]',
+    )
+
+    assert worker.sync_printer_sharing() == ["Estacion-2:compartida"]
+    assert calls == [("sync-sharing",)]
